@@ -418,8 +418,20 @@ class MainWindow : public QMainWindow {
   }
 
   void savePly() {
+    if ((!lastCloud_ || lastCloud_->empty()) && lastFrame_ &&
+        !lastFrame_->depth_mm.empty()) {
+      // 网格模式下点云未构建：从最近帧现场重建（修 2026-12-11 用户反馈"提示没有可保存的点云"）
+      BuildOptions o;
+      o.voxel = voxelBox_->value();
+      o.median3 = medianBox_->isChecked();
+      o.holeFill = holeBox_->isChecked();
+      o.edgeSkipMm = edgeSlider_->value();
+      o.maxZ = maxZBox_->value();
+      o.colorByHeight = lastFrame_->rgb.empty();
+      lastCloud_ = buildCloud(*lastFrame_, o);
+    }
     if (!lastCloud_ || lastCloud_->empty()) {
-      QMessageBox::information(this, "存PLY", "当前没有可保存的点云（UVC 源无深度）。");
+      QMessageBox::information(this, "存PLY", "没有可保存的点云（确认正在采集且源含深度）。");
       return;
     }
     QString path = QFileDialog::getSaveFileName(this, "保存点云", "cloud.ply", "PLY (*.ply)");
@@ -574,8 +586,15 @@ class MainWindow : public QMainWindow {
   }
 
   void saveObj() {
+    if (lastMesh_.tris.empty() && lastFrame_ && !lastFrame_->depth_mm.empty()) {
+      MeshOptions mo;
+      mo.stride = strideBox_->currentIndex() + 1;
+      mo.jumpMm = jumpSlider_->value();
+      mo.maxZ = maxZBox_->value();
+      lastMesh_ = buildMesh(*lastFrame_, mo);
+    }
     if (lastMesh_.tris.empty()) {
-      QMessageBox::information(this, "存OBJ", "当前没有网格（先开始采集，模式选网格/两者）。");
+      QMessageBox::information(this, "存OBJ", "没有可保存的网格（确认正在采集且源含深度）。");
       return;
     }
     QString path = QFileDialog::getSaveFileName(this, "保存网格", "mesh.obj", "OBJ (*.obj)");
@@ -703,6 +722,7 @@ class MainWindow : public QMainWindow {
 
     lastFrameAt_.restart();
     if (recorder_) recorder_->write(f);   // 录原始数据；融合/网格是下游可复现处理
+    lastFrame_ = std::make_shared<Frame>(f);  // 供另一模式下的 PLY/OBJ 现场重建
     if (emaBox_->isChecked()) applyEma(&f);
     if (calibOn_) applyCalib(&f);         // F-03 手动标定覆盖（录制里保留的是自动标定）
     const int surf = surfBox_->currentIndex();  // 0点云 1网格 2两者
@@ -1437,6 +1457,7 @@ class MainWindow : public QMainWindow {
   std::vector<float> emaD_;
   std::vector<uint8_t> emaN_;
   MeshData lastMesh_;
+  std::shared_ptr<Frame> lastFrame_;  // 最近采集帧（跨模式导出兜底）
   QAction* captureAct_ = nullptr;
   bool btnGuard_ = false;  // 程序性 setChecked/setText 时防 toggled 回环
   QAction* recAct_ = nullptr;

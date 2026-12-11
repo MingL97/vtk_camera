@@ -106,7 +106,15 @@ QTableView { background: @FIELD@; border: 1px solid @LINE@; border-radius: 10px;
 HeaderView::section { background: @CARD@; border: none;
                       border-bottom: 1px solid @LINE@; padding: 6px; }
 QCheckBox { color: @TEXT@; background: transparent; spacing: 8px; }
+QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px;
+                       border: 1.5px solid @LINE2@; background: @FIELD@; }
+QCheckBox::indicator:hover { border-color: #007AFF; }
+QCheckBox::indicator:checked { background: #0A84FF; border-color: #0A84FF; }
+QCheckBox::indicator:disabled { background: @CHIP@; border-color: @LINE@; }
 QRadioButton { color: @TEXT@; }
+QRadioButton::indicator { width: 16px; height: 16px; border-radius: 8px;
+                          border: 1.5px solid @LINE2@; background: @FIELD@; }
+QRadioButton::indicator:checked { background: #0A84FF; border-color: #0A84FF; }
 
 /* ---- 细滚动条 ---- */
 QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
