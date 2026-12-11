@@ -18,6 +18,9 @@ class OpenNI2Source : public ICameraSource {
   std::string name() const override { return "OpenNI2 (Astra)"; }
   bool hasColor() const { return color_ok_; }
   void setDeviceUri(const std::string& uri) { uri_ = uri; }  // 空=自动选第一台
+  // 热插拔死局解锁：shutdown 释放进程内全部设备表/线程，下次 open 重新 initialize。
+  // 只应在确认无活动流后由重连线程调用（2026-12-11 C1 复验）
+  static void resetDriver();
 
  private:
   class FrameSink;  // NewFrameListener 实现，friend 访问缓存

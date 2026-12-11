@@ -8,6 +8,14 @@
 namespace rgbd {
 namespace {
 bool g_openni_inited = false;
+}  // namespace
+
+void OpenNI2Source::resetDriver() {
+  openni::OpenNI::shutdown();
+  g_openni_inited = false;
+}
+
+namespace {
 
 // VideoMode 在此版本 OpenNI.h 里是 getFps()
 int modeCost(const openni::VideoMode& m, int w, int h, int fps) {

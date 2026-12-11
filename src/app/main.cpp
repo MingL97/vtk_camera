@@ -365,7 +365,9 @@ class MainWindow : public QMainWindow {
     if (source_ && wdState_ == 0) source_->close();  // 死设备不同步 close（会挂），交给后台/析构
     source_.reset();
     wdState_ = 0;
+    wdFailStreak_ = 0;
     wdEnabled_ = false;
+    abandonedSources_.clear();
     sourceFactory_ = nullptr;
     if (captureAct_) {
       btnGuard_ = true;
@@ -1101,19 +1103,37 @@ class MainWindow : public QMainWindow {
   void beginReconnect() {
     wdState_ = 1;
     if (timer_) timer_->stop();
-    logf("WD stream stalled, reconnect attempt (fresh instance)...");
+    logf("WD reconnect attempt (fresh instance)...");
     setDot("#FF9500", "● 重连中");
     statusBar()->showMessage("流中断，正在重连…（插入设备后会自动恢复）");
+    // ★ 立即弃用旧实例并后台 close——不释放旧句柄的话 OpenNI2 拒绝二次打开
+    //（2026-12-11 二验失败根因：失败路径从不 close，新 open 永远 "already open"）
+    if (source_) {
+      auto dead = source_;
+      abandonedSources_.push_back(dead);
+      source_.reset();
+      std::thread([dead]() {
+        dead->close();
+        logf("WD old instance close returned");
+      }).detach();
+    }
     auto factory = sourceFactory_;
-    std::thread([this, factory]() {
+    const bool escalate = wdFailStreak_ >= 1;  // 第二次起升级：重置驱动设备表
+    std::thread([this, factory, escalate]() {
       std::shared_ptr<ICameraSource> ns;
       for (int i = 0; i < 2 && !ns; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        if (escalate && i == 1) {
+          logf("WD escalate: OpenNI driver reset");
+          rgbd::OpenNI2Source::resetDriver();
+          std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        }
         try {
           auto cand = factory ? factory() : nullptr;
           std::string err;
           if (cand && cand->open(&err)) ns = cand;
-        } catch (...) {}
+          else logf("WD open fail: %s", err.c_str());
+        } catch (...) { logf("WD open threw exception"); }
       }
       QMetaObject::invokeMethod(
           this, [this, ns]() { onReconnected(ns); }, Qt::QueuedConnection);
@@ -1123,21 +1143,22 @@ class MainWindow : public QMainWindow {
   void onReconnected(const std::shared_ptr<ICameraSource>& ns) {
     if (wdState_ != 1) return;  // 期间被 stop() 接管
     if (ns) {
-      auto dead = source_;      // 旧死设备：后台异步关，挂住也只是泄漏一个线程，绝不拖 UI
       source_ = ns;
       wdState_ = 0;
+      wdFailStreak_ = 0;
+      abandonedSources_.clear();
       setDot("#34C759", "● 运行");
       lastFrameAt_.restart();
       updateCalibBadge();
       timer_->start();
       logf("WD reconnected OK with fresh instance");
       statusBar()->showMessage("设备已自动恢复", 3000);
-      if (dead) std::thread([dead]() { dead->close(); }).detach();
     } else {
       wdState_ = 2;
+      ++wdFailStreak_;
       wdRetryClock_.restart();
       setDot("#FF3B30", "● 设备丢失(插回自动重连)");
-      logf("WD attempt failed, watching hot-plug every 4s");
+      logf("WD attempt failed (streak=%d), watching hot-plug every 4s", wdFailStreak_);
     }
   }
 
@@ -1393,8 +1414,10 @@ class MainWindow : public QMainWindow {
   QElapsedTimer cleanClock_;
   QTimer* wdTimer_ = nullptr;
   int wdState_ = 0;  // 0 正常 / 1 重连尝试中 / 2 丢失监护(无限重试)
+  int wdFailStreak_ = 0;
   bool wdEnabled_ = false;
   QElapsedTimer wdRetryClock_;
+  std::vector<std::shared_ptr<ICameraSource>> abandonedSources_;
   std::function<std::shared_ptr<ICameraSource>()> sourceFactory_;
   // AI（F-11/F-12）
   std::unique_ptr<Segmenter> seg_;
