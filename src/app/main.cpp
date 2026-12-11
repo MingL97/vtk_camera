@@ -44,6 +44,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1446,6 +1447,59 @@ static int runOrtTest(const char* modelPath) {
   return ok ? 0 : 4;
 }
 
+// --test-record：录制→回放 数据往返一致性验收（F-04）
+static int runRecordTest() {
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  const char* path = "acceptance_rec.rgbd";
+  rgbd::OpenNI2Source src;
+  std::string err;
+  if (!src.open(&err)) { printf("REC open FAIL: %s\n", err.c_str()); return 2; }
+  rgbd::Recorder rec;
+  if (!rec.open(path)) { printf("REC file create FAIL\n"); src.close(); return 2; }
+  int recorded = 0, withRgb = 0;
+  rgbd::Frame first, last;
+  auto t0 = std::chrono::steady_clock::now();
+  while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 3.0) {
+    rgbd::Frame f;
+    if (src.next(&f, 10)) {
+      rec.write(f);
+      if (!recorded) first = f;
+      last = f;
+      ++recorded;
+      if (!f.rgb.empty()) ++withRgb;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  rec.close();
+  src.close();
+  std::error_code ec;
+  const double mb = (double)std::filesystem::file_size(path, ec) / (1024 * 1024);
+  printf("REC wrote frames=%d rgb=%d file=%.1fMB\n", recorded, withRgb, mb);
+
+  rgbd::ReplaySource rp;
+  rp.setPath(path);
+  if (!rp.open(&err)) { printf("REPLAY open FAIL: %s\n", err.c_str()); return 3; }
+  int back = 0;
+  rgbd::Frame g;
+  while (rp.next(&g, 0)) {
+    if (back == 0) {
+      const bool dimOk = g.width == first.width && g.height == first.height;
+      const bool calOk = g.depthK.fx == first.depthK.fx && g.depthK.cx == first.depthK.cx;
+      size_t dep = 0;
+      for (auto d : g.depth_mm) if (d) ++dep;
+      printf("REPLAY first: dim=%s calib=%s validDepth=%zu\n",
+             dimOk ? "OK" : "MISMATCH", calOk ? "OK" : "MISMATCH", dep);
+      if (!dimOk || !calOk) return 4;
+    }
+    ++back;
+    if (back >= recorded) break;
+  }
+  rp.close();
+  DeleteFileA(path);
+  printf("REPLAY read back=%d/%d → %s\n", back, recorded, back >= recorded ? "ROUNDTRIP-OK" : "LOSSY");
+  return back >= recorded ? 0 : 5;
+}
+
 // 无头采集测试：--test-uvc / --test-openni [秒数]
 static int runHeadlessTest(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);  // 崩溃时不丢日志
@@ -1492,6 +1546,7 @@ int main(int argc, char** argv) {
       const char* mp = (argc > i + 1) ? argv[i + 1] : "models/yolov8n-seg.onnx";
       return runOrtTest(mp);
     }
+    if (a == "--test-record") return runRecordTest();
   }
 
   const bool testGui = argc >= 2 && std::string(argv[1]) == "--test-gui";

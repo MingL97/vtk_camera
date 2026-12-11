@@ -16,6 +16,7 @@ logs/
 screenshots/
 dump*/
 *.rgbd
+acceptance_rec.rgbd
 
 # IDE
 .vs/
