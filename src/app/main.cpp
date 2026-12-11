@@ -1539,6 +1539,74 @@ class MainWindow : public QMainWindow {
 
 namespace rgbd { int runDump(const char* outDir, double seconds); }
 
+// --test-lidar [COM] [baud] [秒]：RPLIDAR 官方 SDK 全序列自测（connect→reset→info→motor→scan→统计）
+#ifdef RPLIDAR_SDK_ENABLED
+#include <sl_lidar.h>
+static int runLidarTest(int argc, char** argv, int argi) {
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  using namespace sl;
+  const std::string port = (argi < argc) ? argv[argi] : "COM24";
+  const int baud = (argi + 1 < argc) ? std::atoi(argv[argi + 1]) : 115200;
+  const double secs = (argi + 2 < argc) ? std::atof(argv[argi + 2]) : 5.0;
+
+  auto drvRes = createLidarDriver();
+  if (!drvRes) { printf("LIDAR createLidarDriver fail\n"); return 2; }
+  ILidarDriver* drv = *drvRes;
+  auto chRes = createSerialPortChannel(port, baud);
+  if (!chRes) { printf("LIDAR channel create fail\n"); return 2; }
+  IChannel* chn = *chRes;
+  if (!SL_IS_OK(drv->connect(chn))) {
+    printf("LIDAR connect fail（口被占？拔插一次雷达再试）\n");
+    return 3;
+  }
+  // v2：不 reset（该模块复位后启动慢/行为未知），直接多次重试 getInfo
+  sl_lidar_response_device_info_t info{};
+  bool got = false;
+  for (int i = 0; i < 3 && !got; ++i) {
+    got = SL_IS_OK(drv->getDeviceInfo(info, 2500));
+    if (!got) { printf("INFO 重试 %d...\n", i + 1); std::this_thread::sleep_for(std::chrono::milliseconds(1200)); }
+  }
+  if (got) {
+    printf("INFO model=%d fw=0x%04x hw=%d\n", (int)info.model,
+           (unsigned)info.firmware_version, (int)info.hardware_version);
+  } else {
+    printf("INFO 无应答：固件应答帧与官方 SDK 解析不匹配（定制版）。\n");
+    printf("→ 转自制解析路线（裸串口 + 已捕获的帧格式）\n");
+    drv->disconnect();
+    return 6;
+  }
+
+  printf("setMotorSpeed(default) → 0x%x\n", (unsigned)drv->setMotorSpeed());
+  std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+  printf("startScan → 0x%x（注意雷达是否起转！）\n", (unsigned)drv->startScan(0, 1));
+
+  std::vector<sl_lidar_response_measurement_node_hq_t> nodes(720);
+  int rounds = 0, total = 0, good = 0;
+  double dmin = 1e9, dmax = 0;
+  const auto t0 = std::chrono::steady_clock::now();
+  while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < secs) {
+    size_t n = nodes.size();
+    if (SL_IS_OK(drv->grabScanDataHq(nodes.data(), n, 120))) {
+      drv->ascendScanData(nodes.data(), n);
+      ++rounds;
+      total += (int)n;
+      for (size_t i = 0; i < n; ++i) {
+        if (nodes[i].quality == 0 || (nodes[i].flag & SL_LIDAR_RESP_HQ_FLAG_SYNCBIT)) continue;
+        ++good;
+        const double d = nodes[i].dist_mm_q2 / 4.0;
+        if (d > 0) { if (d < dmin) dmin = d; if (d > dmax) dmax = d; }
+      }
+    }
+  }
+  printf("LIDAR RESULT rounds=%d nodes=%d good=%d dist=[%.0f..%.0f]mm\n",
+         rounds, total, good, dmin > 1e8 ? 0 : dmin, dmax);
+  drv->stop();
+  drv->setMotorSpeed(0);
+  drv->disconnect();
+  return good > 0 ? 0 : 4;
+}
+#endif
+
 // --test-ort [model]：加载 ONNX 分割模型，对相机当前彩色帧（无相机则合成帧）跑一次推理
 static int runOrtTest(const char* modelPath) {
   setvbuf(stdout, nullptr, _IONBF, 0);
@@ -1680,6 +1748,9 @@ int main(int argc, char** argv) {
       return runOrtTest(mp);
     }
     if (a == "--test-record") return runRecordTest();
+#ifdef RPLIDAR_SDK_ENABLED
+    if (a == "--test-lidar") return runLidarTest(argc, argv, i + 1);
+#endif
   }
 
   const bool testGui = argc >= 2 && std::string(argv[1]) == "--test-gui";

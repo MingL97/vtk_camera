@@ -57,6 +57,44 @@ else()
   message(STATUS "ONNXRuntime not found; AI module disabled")
 endif()
 
+# ---- RPLIDAR 官方 SDK（vendor 浅克隆，静态库；协议协商/电机/HQ解包都在这层）----
+set(RPLIDAR_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rplidar_sdk" CACHE PATH "")
+if(EXISTS "${RPLIDAR_SDK_DIR}/sdk/src/sl_lidar_driver.cpp")
+  add_library(rplidar_sdk STATIC
+    "${RPLIDAR_SDK_DIR}/sdk/src/rplidar_driver.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/sl_async_transceiver.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/sl_crc.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/sl_lidar_driver.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/sl_lidarprotocol_codec.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/sl_serial_channel.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/sl_tcp_channel.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/sl_udp_channel.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/hal/thread.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/dataunpacker/dataunpacker.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/dataunpacker/unpacker/handler_capsules.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/dataunpacker/unpacker/handler_hqnode.cpp"
+    "${RPLIDAR_SDK_DIR}/sdk/src/dataunpacker/unpacker/handler_normalnode.cpp")
+  if(WIN32)
+    target_sources(rplidar_sdk PRIVATE
+      "${RPLIDAR_SDK_DIR}/sdk/src/arch/win32/net_serial.cpp"
+      "${RPLIDAR_SDK_DIR}/sdk/src/arch/win32/net_socket.cpp"
+      "${RPLIDAR_SDK_DIR}/sdk/src/arch/win32/timer.cpp")
+  else()
+    target_sources(rplidar_sdk PRIVATE
+      "${RPLIDAR_SDK_DIR}/sdk/src/arch/linux/net_serial.cpp"
+      "${RPLIDAR_SDK_DIR}/sdk/src/arch/linux/net_socket.cpp"
+      "${RPLIDAR_SDK_DIR}/sdk/src/arch/linux/timer.cpp")
+  endif()
+  target_include_directories(rplidar_sdk PUBLIC
+    "${RPLIDAR_SDK_DIR}/sdk/include" "${RPLIDAR_SDK_DIR}/sdk/src"
+    "${RPLIDAR_SDK_DIR}/sdk/src/dataunpacker")
+  target_compile_definitions(rplidar_sdk PUBLIC _CONSOLE RPLIDAR_SDK_ENABLED=1)
+  set(HAVE_RPLIDAR ON)
+else()
+  set(HAVE_RPLIDAR OFF)
+  message(STATUS "rplidar_sdk not found under vendor/, LiDAR support disabled")
+endif()
+
 find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets PrintSupport)
 find_package(VTK 9.1 REQUIRED COMPONENTS
   CommonCore CommonDataModel
@@ -119,6 +157,15 @@ endif()
 # orbbec SDK 的 Include 必须抢在 ${PCL_INCLUDE_DIRS}（内含 PCL 旧版 OpenNI2 2.2 头）之前
 target_include_directories(rgbd_lab BEFORE PRIVATE "${OPENNI2_HOME}/Include")
 target_include_directories(rgbd_lab PRIVATE ${PCL_INCLUDE_DIRS})
+if(HAVE_RPLIDAR)
+  target_compile_definitions(rgbd_lab PRIVATE RPLIDAR_SDK_ENABLED=1)
+  target_link_libraries(rgbd_lab PRIVATE rplidar_sdk)
+  if(WIN32)
+    target_link_libraries(rgbd_lab PRIVATE setupapi)
+  else()
+    target_link_libraries(rgbd_lab PRIVATE pthread)
+  endif()
+endif()
 if(HAVE_ORT)
   target_compile_definitions(rgbd_lab PRIVATE RGBD_HAVE_ORT=1)
   target_link_libraries(rgbd_lab PRIVATE onnxruntime::onnxruntime)
