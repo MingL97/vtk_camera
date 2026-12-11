@@ -1,0 +1,25 @@
+# 构建产物
+build/
+out/
+.cache/
+CMakeUserPresets.json
+
+# 本地模型与权重（用 scripts/export_yolo.ps1 自行导出，见 README）
+models/*.onnx
+models/*.pt
+
+# Python 导出环境
+.venv_yolo/
+
+# 运行时生成
+logs/
+screenshots/
+dump*/
+*.rgbd
+
+# IDE
+.vs/
+.vscode/
+*.user
+
+vendor/
