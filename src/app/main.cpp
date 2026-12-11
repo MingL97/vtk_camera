@@ -45,6 +45,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -224,27 +225,40 @@ class MainWindow : public QMainWindow {
   void start() {
     stop();
     const QString sel = sourceBox_->currentData().toString();
-    if (sel.startsWith("o:")) {
-      auto s = std::make_shared<OpenNI2Source>();
-      s->setDeviceUri(sel.mid(2).toStdString());
-      source_ = s;
-    } else if (sel.startsWith("u:")) {
-      auto s = std::make_shared<UvcCameraSource>();
-      s->setDeviceIndex(sel.mid(2).toInt());
-      source_ = s;
-    } else if (sel == "fake") {
-      source_ = std::make_shared<FakeSource>();
-    } else if (sel == "replay") {
-      QString path = pendingReplay_.isEmpty() ? pickReplayFile() : pendingReplay_;
-      if (path.isEmpty()) return;
-      auto r = std::make_shared<ReplaySource>();
-      r->setPath(path.toStdString());
-      r->setLoop(true);
-      source_ = r;
-    } else {
+    QString replayPath;
+    if (sel == "replay") {
+      replayPath = pendingReplay_.isEmpty() ? pickReplayFile() : pendingReplay_;
+      if (replayPath.isEmpty()) return;
+    } else if (!sel.startsWith("o:") && !sel.startsWith("u:") && sel != "fake") {
       QMessageBox::information(this, "开始", "请先选择一台设备，或点「设备检测」刷新列表。");
       return;
     }
+    // 工厂：初次创建与断流重连共用（重连必须用全新实例，复用死设备 close 会挂）
+    const QString selC = sel;
+    const QString rp = replayPath;
+    sourceFactory_ = [selC, rp]() -> std::shared_ptr<ICameraSource> {
+      if (selC.startsWith("o:")) {
+        auto s = std::make_shared<OpenNI2Source>();
+        s->setDeviceUri(selC.mid(2).toStdString());
+        return s;
+      }
+      if (selC.startsWith("u:")) {
+        auto s = std::make_shared<UvcCameraSource>();
+        s->setDeviceIndex(selC.mid(2).toInt());
+        return s;
+      }
+      if (selC == "fake") return std::make_shared<FakeSource>();
+      if (selC == "replay") {
+        auto r = std::make_shared<ReplaySource>();
+        r->setPath(rp.toStdString());
+        r->setLoop(true);
+        return r;
+      }
+      return nullptr;
+    };
+    source_ = sourceFactory_();
+    wdEnabled_ = sel.startsWith("o:") || sel.startsWith("u:");
+    wdState_ = 0;
     // ★ open 挪出 UI 线程：个别设备（IR 模组等）的 MF 激活调用可阻塞数秒~假死，
     //   同步 open 曾直接冻结整个窗口（2026-12-10 实测）
     openState_ = 0;
@@ -348,8 +362,11 @@ class MainWindow : public QMainWindow {
       lastInst_.clear();
     }
     if (recorder_) { recorder_->close(); if (recAct_) recAct_->setChecked(false); }
-    if (source_) source_->close();
+    if (source_ && wdState_ == 0) source_->close();  // 死设备不同步 close（会挂），交给后台/析构
     source_.reset();
+    wdState_ = 0;
+    wdEnabled_ = false;
+    sourceFactory_ = nullptr;
     if (captureAct_) {
       btnGuard_ = true;
       captureAct_->setEnabled(true);
@@ -1065,48 +1082,62 @@ class MainWindow : public QMainWindow {
     wdTimer_->start();
   }
 
+  // 热插拔看门狗（修 2026-12-11 C1 点验失败）：
+  // 旧版缺陷=只重试 3 次即终态，插回无人再试；且对死设备同步 close() 可能永久挂起。
+  // 新版=断流后放弃旧对象（后台 fire-and-forget 关闭），新建源实例重开；
+  //      失败进入"丢失监护"，每 4s 无限重试，插回即自动恢复。
   void watchdog() {
-    // 1) 后台重连结果轮询
-    const int rs = reconnectState_.load();
-    if (rs == 1) return;  // 进行中
-    if (rs == 2) {        // 成功
-      reconnectState_ = 0;
-      logf("WD reconnected OK src=%s", source_ ? source_->name().c_str() : "?");
-      statusBar()->showMessage("设备已恢复", 3000);
+    if (wdState_ == 1) return;  // 重连尝试进行中
+    if (wdState_ == 2) {        // 设备丢失：持续监护热插拔
+      if (!sourceFactory_) return;
+      if (wdRetryClock_.elapsed() > 4000) beginReconnect();
+      return;
+    }
+    if (!wdEnabled_ || !source_ || !timer_->isActive() || frozen_) return;
+    if (!lastFrameAt_.isValid()) lastFrameAt_.restart();
+    if (lastFrameAt_.elapsed() > 3000) beginReconnect();
+  }
+
+  void beginReconnect() {
+    wdState_ = 1;
+    if (timer_) timer_->stop();
+    logf("WD stream stalled, reconnect attempt (fresh instance)...");
+    setDot("#FF9500", "● 重连中");
+    statusBar()->showMessage("流中断，正在重连…（插入设备后会自动恢复）");
+    auto factory = sourceFactory_;
+    std::thread([this, factory]() {
+      std::shared_ptr<ICameraSource> ns;
+      for (int i = 0; i < 2 && !ns; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        try {
+          auto cand = factory ? factory() : nullptr;
+          std::string err;
+          if (cand && cand->open(&err)) ns = cand;
+        } catch (...) {}
+      }
+      QMetaObject::invokeMethod(
+          this, [this, ns]() { onReconnected(ns); }, Qt::QueuedConnection);
+    }).detach();
+  }
+
+  void onReconnected(const std::shared_ptr<ICameraSource>& ns) {
+    if (wdState_ != 1) return;  // 期间被 stop() 接管
+    if (ns) {
+      auto dead = source_;      // 旧死设备：后台异步关，挂住也只是泄漏一个线程，绝不拖 UI
+      source_ = ns;
+      wdState_ = 0;
       setDot("#34C759", "● 运行");
       lastFrameAt_.restart();
-      if (source_) timer_->start();
-      return;
-    }
-    if (rs == 3) {  // 失败
-      reconnectState_ = 0;
-      logf("WD reconnect FAILED");
-      stop();
-      setDot("#FF3B30", "● 设备丢失");
-      statusBar()->showMessage("设备丢失，重连失败——检查 USB 后重新开始", 0);
-      return;
-    }
-    // 2) 断流检测：运行中且 >3s 无新帧
-    if (!source_ || !timer_->isActive() || frozen_) return;
-    if (!lastFrameAt_.isValid()) lastFrameAt_.restart();
-    if (lastFrameAt_.elapsed() > 3000) {
-      reconnectState_ = 1;
-      timer_->stop();
-      srcNameAtBreak_ = source_->name();
-      logf("WD stream stalled >3s, reconnecting (%s)...", srcNameAtBreak_.c_str());
-      statusBar()->showMessage("流中断，正在重连…");
-      setDot("#FF9500", "● 重连中");
-      std::shared_ptr<ICameraSource> holder = source_;
-      auto* st = &reconnectState_;
-      std::thread([holder, st]() {
-        holder->close();
-        for (int i = 0; i < 3; ++i) {
-          std::this_thread::sleep_for(std::chrono::milliseconds(800));
-          std::string err;
-          if (holder->open(&err)) { st->store(2); return; }
-        }
-        st->store(3);
-      }).detach();
+      updateCalibBadge();
+      timer_->start();
+      logf("WD reconnected OK with fresh instance");
+      statusBar()->showMessage("设备已自动恢复", 3000);
+      if (dead) std::thread([dead]() { dead->close(); }).detach();
+    } else {
+      wdState_ = 2;
+      wdRetryClock_.restart();
+      setDot("#FF3B30", "● 设备丢失(插回自动重连)");
+      logf("WD attempt failed, watching hot-plug every 4s");
     }
   }
 
@@ -1361,8 +1392,10 @@ class MainWindow : public QMainWindow {
   QElapsedTimer lastFrameAt_;
   QElapsedTimer cleanClock_;
   QTimer* wdTimer_ = nullptr;
-  std::atomic<int> reconnectState_{0};
-  std::string srcNameAtBreak_;
+  int wdState_ = 0;  // 0 正常 / 1 重连尝试中 / 2 丢失监护(无限重试)
+  bool wdEnabled_ = false;
+  QElapsedTimer wdRetryClock_;
+  std::function<std::shared_ptr<ICameraSource>()> sourceFactory_;
   // AI（F-11/F-12）
   std::unique_ptr<Segmenter> seg_;
   std::atomic<bool> segReady_{false}, aiBusy_{false}, aiBusyLoad_{false};
