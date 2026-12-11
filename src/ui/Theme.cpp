@@ -23,14 +23,15 @@ namespace {
 // 用 QPainter 现画一个对号图标存到临时目录供 QSS 引用——
 // 保留原生"✓"勾选观感（用户反馈 2026-12-11：不要纯色块选中态），同时解决框线不清晰
 QString ensureCheckIcon(bool dark) {
+  // v2：对号改中性色（用户反馈 2026-12-11：不要蓝色，黑色即可）
   const QString path = QDir::tempPath() +
-                       (dark ? "/rgbd_check_dark.png" : "/rgbd_check_light.png");
+                       (dark ? "/rgbd_check_dark_v2.png" : "/rgbd_check_light_v2.png");
   if (QFile::exists(path)) return path;
   QPixmap pm(16, 16);
   pm.fill(Qt::transparent);
   QPainter p(&pm);
   p.setRenderHint(QPainter::Antialiasing);
-  QPen pen(QColor(0x0A, 0x84, 0xFF), 2.2);
+  QPen pen(dark ? QColor(0xF2, 0xF2, 0xF7) : QColor(0x1C, 0x1C, 0x1E), 2.2);
   pen.setCapStyle(Qt::RoundCap);
   pen.setJoinStyle(Qt::RoundJoin);
   p.setPen(pen);
@@ -134,13 +135,13 @@ HeaderView::section { background: @CARD@; border: none;
 QCheckBox { color: @TEXT@; background: transparent; spacing: 8px; }
 QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px;
                        border: 1.5px solid @LINE2@; background: @FIELD@; }
-QCheckBox::indicator:hover { border-color: #007AFF; }
-QCheckBox::indicator:checked { border-color: #0A84FF; image: url(@CHK@); }
+QCheckBox::indicator:hover { border-color: @SUB@; }
+QCheckBox::indicator:checked { border-color: @SUB@; image: url(@CHK@); }
 QCheckBox::indicator:disabled { background: @CHIP@; border-color: @LINE@; }
 QRadioButton { color: @TEXT@; }
 QRadioButton::indicator { width: 16px; height: 16px; border-radius: 8px;
                           border: 1.5px solid @LINE2@; background: @FIELD@; }
-QRadioButton::indicator:checked { border-color: #0A84FF; image: url(@CHK@); }
+QRadioButton::indicator:checked { border-color: @SUB@; image: url(@CHK@); }
 
 /* ---- 细滚动条 ---- */
 QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
