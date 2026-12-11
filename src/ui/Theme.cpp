@@ -1,6 +1,12 @@
 #include "ui/Theme.h"
 
 #include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QPainter>
+#include <QPen>
+#include <QPixmap>
+#include <QPolygonF>
 #include <QPalette>
 #include <QSettings>
 #include <QString>
@@ -14,6 +20,26 @@ bool systemPrefersDark() {
 }
 
 namespace {
+// 用 QPainter 现画一个对号图标存到临时目录供 QSS 引用——
+// 保留原生"✓"勾选观感（用户反馈 2026-12-11：不要纯色块选中态），同时解决框线不清晰
+QString ensureCheckIcon(bool dark) {
+  const QString path = QDir::tempPath() +
+                       (dark ? "/rgbd_check_dark.png" : "/rgbd_check_light.png");
+  if (QFile::exists(path)) return path;
+  QPixmap pm(16, 16);
+  pm.fill(Qt::transparent);
+  QPainter p(&pm);
+  p.setRenderHint(QPainter::Antialiasing);
+  QPen pen(QColor(0x0A, 0x84, 0xFF), 2.2);
+  pen.setCapStyle(Qt::RoundCap);
+  pen.setJoinStyle(Qt::RoundJoin);
+  p.setPen(pen);
+  p.drawPolyline(QPolygonF() << QPointF(3.2, 8.4) << QPointF(6.4, 11.6) << QPointF(12.8, 4.4));
+  p.end();
+  pm.save(path, "PNG");
+  return path;
+}
+
 QString qssFor(bool dark) {
   QString q = R"QSS(
 /* ---- 基座 ---- */
@@ -109,12 +135,12 @@ QCheckBox { color: @TEXT@; background: transparent; spacing: 8px; }
 QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px;
                        border: 1.5px solid @LINE2@; background: @FIELD@; }
 QCheckBox::indicator:hover { border-color: #007AFF; }
-QCheckBox::indicator:checked { background: #0A84FF; border-color: #0A84FF; }
+QCheckBox::indicator:checked { border-color: #0A84FF; image: url(@CHK@); }
 QCheckBox::indicator:disabled { background: @CHIP@; border-color: @LINE@; }
 QRadioButton { color: @TEXT@; }
 QRadioButton::indicator { width: 16px; height: 16px; border-radius: 8px;
                           border: 1.5px solid @LINE2@; background: @FIELD@; }
-QRadioButton::indicator:checked { background: #0A84FF; border-color: #0A84FF; }
+QRadioButton::indicator:checked { border-color: #0A84FF; image: url(@CHK@); }
 
 /* ---- 细滚动条 ---- */
 QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
@@ -138,6 +164,7 @@ QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
     {"@SEL@",   "#3A3A4E", "#EBF2FF"},
   };
   for (auto& t : tok) q.replace(t.k, dark ? t.d : t.l);
+  q.replace("@CHK@", QString(ensureCheckIcon(dark)).replace('\\', '/'));
   return q;
 }
 }  // namespace

@@ -330,8 +330,7 @@ class MainWindow : public QMainWindow {
     captureAct_->setText("■ 停止");
     btnGuard_ = false;
     recAct_->setEnabled(true);
-    savePlyAct_->setEnabled(true);
-    saveObjAct_->setEnabled(true);
+    saveAct_->setEnabled(true);
     setDot("#34C759", "● 运行");
     updateCalibBadge();
     timer_->start();
@@ -376,8 +375,7 @@ class MainWindow : public QMainWindow {
       captureAct_->setText("▶ 开始");
       btnGuard_ = false;
       recAct_->setEnabled(false);
-      savePlyAct_->setEnabled(false);
-      saveObjAct_->setEnabled(false);
+      saveAct_->setEnabled(false);
     }
     if (recLbl_) recLbl_->hide();
     if (devDot_) setDot("#8E8E93", "● 停止");
@@ -417,25 +415,35 @@ class MainWindow : public QMainWindow {
     }
   }
 
-  void savePly() {
-    if ((!lastCloud_ || lastCloud_->empty()) && lastFrame_ &&
-        !lastFrame_->depth_mm.empty()) {
-      // 网格模式下点云未构建：从最近帧现场重建（修 2026-12-11 用户反馈"提示没有可保存的点云"）
-      BuildOptions o;
-      o.voxel = voxelBox_->value();
-      o.median3 = medianBox_->isChecked();
-      o.holeFill = holeBox_->isChecked();
-      o.edgeSkipMm = edgeSlider_->value();
-      o.maxZ = maxZBox_->value();
-      o.colorByHeight = lastFrame_->rgb.empty();
-      lastCloud_ = buildCloud(*lastFrame_, o);
-    }
+  // 统一导出入口：一个按钮，格式在保存对话框里选（PLY 点云 / OBJ 网格）
+  void exportModel() {
+    QString path = QFileDialog::getSaveFileName(this, "导出模型", "model.ply",
+                                                "PLY 点云 (*.ply);;OBJ 网格 (*.obj)");
+    if (path.isEmpty()) return;
+    if (!path.contains('.')) path += ".ply";
+    if (path.endsWith(".obj", Qt::CaseInsensitive)) doSaveObj(path);
+    else doSavePly(path);
+  }
+
+  void ensureCloud() {  // 网格模式下点云可能未构建：从最近帧现场重建
+    if (lastCloud_ && !lastCloud_->empty()) return;
+    if (!lastFrame_ || lastFrame_->depth_mm.empty()) return;
+    BuildOptions o;
+    o.voxel = voxelBox_->value();
+    o.median3 = medianBox_->isChecked();
+    o.holeFill = holeBox_->isChecked();
+    o.edgeSkipMm = edgeSlider_->value();
+    o.maxZ = maxZBox_->value();
+    o.colorByHeight = lastFrame_->rgb.empty();
+    lastCloud_ = buildCloud(*lastFrame_, o);
+  }
+
+  void doSavePly(const QString& path) {
+    ensureCloud();
     if (!lastCloud_ || lastCloud_->empty()) {
-      QMessageBox::information(this, "存PLY", "没有可保存的点云（确认正在采集且源含深度）。");
+      QMessageBox::information(this, "导出", "没有可保存的点云（确认正在采集且源含深度）。");
       return;
     }
-    QString path = QFileDialog::getSaveFileName(this, "保存点云", "cloud.ply", "PLY (*.ply)");
-    if (path.isEmpty()) return;
     int rc = pcl::io::savePLYFileBinary(path.toStdString(), *lastCloud_);
     statusBar()->showMessage(rc == 0 ? "已保存 " + path : "保存失败", 5000);
   }
@@ -585,22 +593,27 @@ class MainWindow : public QMainWindow {
     }
   }
 
-  void saveObj() {
+  void doSaveObj(const QString& path) {
     if (lastMesh_.tris.empty() && lastFrame_ && !lastFrame_->depth_mm.empty()) {
       MeshOptions mo;
       mo.stride = strideBox_->currentIndex() + 1;
       mo.jumpMm = jumpSlider_->value();
       mo.maxZ = maxZBox_->value();
+      {
+        std::lock_guard<std::mutex> lk(aiMtx_);
+        if (aiBox_->isChecked() && labelPub_ && labelPub_->rows == lastFrame_->height &&
+            labelPub_->cols == lastFrame_->width)
+          mo.classMap = static_cast<const int16_t*>(
+              static_cast<const void*>(labelPub_->data));
+      }
       lastMesh_ = buildMesh(*lastFrame_, mo);
     }
     if (lastMesh_.tris.empty()) {
-      QMessageBox::information(this, "存OBJ", "没有可保存的网格（确认正在采集且源含深度）。");
+      QMessageBox::information(this, "导出", "没有可保存的网格（确认正在采集且源含深度）。");
       return;
     }
-    QString path = QFileDialog::getSaveFileName(this, "保存网格", "mesh.obj", "OBJ (*.obj)");
-    if (path.isEmpty()) return;
     FILE* fp = fopen(path.toStdString().c_str(), "w");
-    if (!fp) { QMessageBox::warning(this, "存OBJ", "无法写入文件"); return; }
+    if (!fp) { QMessageBox::warning(this, "导出", "无法写入文件"); return; }
     fprintf(fp, "# RGBD Lab mesh  verts=%zu tris=%zu\n",
             lastMesh_.xyz.size() / 3, lastMesh_.tris.size() / 3);
     for (size_t i = 0; i + 2 < lastMesh_.xyz.size(); i += 3)
@@ -825,15 +838,16 @@ class MainWindow : public QMainWindow {
     recAct_->setEnabled(false);
     recAct_->setShortcut(QKeySequence("R"));
     connect(recAct_, &QAction::toggled, this, &MainWindow::toggleRecord);
-    savePlyAct_ = new QAction("⤓ PLY", this);
-    savePlyAct_->setEnabled(false);
-    savePlyAct_->setShortcut(QKeySequence("S"));
-    connect(savePlyAct_, &QAction::triggered, this, &MainWindow::savePly);
+    saveAct_ = new QAction("⤓ 导出", this);
+    saveAct_->setEnabled(false);
+    saveAct_->setShortcut(QKeySequence("S"));
+    saveAct_->setToolTip("导出点云 PLY 或网格 OBJ（S），弹窗中选格式");
+    connect(saveAct_, &QAction::triggered, this, &MainWindow::exportModel);
     toolbar_->addAction(captureAct_);
     toolbar_->addAction(actFreeze_);
     toolbar_->addAction(recAct_);
     toolbar_->addSeparator();
-    toolbar_->addAction(savePlyAct_);
+    toolbar_->addAction(saveAct_);
 
     // 表面模式（体素/EMA 等参数已迁到右侧参数面板）
     toolbar_->addSeparator();
@@ -842,10 +856,6 @@ class MainWindow : public QMainWindow {
     surfBox_->addItems({"点云", "网格", "两者"});
     surfBox_->setCurrentIndex(1);  // 默认网格
     toolbar_->addWidget(surfBox_);
-    saveObjAct_ = new QAction("⤓ OBJ", this);
-    saveObjAct_->setEnabled(false);
-    connect(saveObjAct_, &QAction::triggered, this, &MainWindow::saveObj);
-    toolbar_->addAction(saveObjAct_);
     toolbar_->addSeparator();
     auto* fitAct = new QAction("🎯 取景", this);
     fitAct->setToolTip("把视角重新框到当前场景（快捷键 F）");
@@ -1319,7 +1329,7 @@ class MainWindow : public QMainWindow {
     openRep->setShortcut(QKeySequence::Open);
     connect(openRep, &QAction::triggered, this, &MainWindow::openReplay);
     file->addAction(openRep);
-    file->addAction(savePlyAct_);
+    file->addAction(saveAct_);
     file->addSeparator();
     file->addAction("退出", this, &QWidget::close);
 
@@ -1402,7 +1412,6 @@ class MainWindow : public QMainWindow {
   QComboBox* surfBox_ = nullptr;
   QVector<DeviceEntry> lastDevices_;
   QCheckBox* emaBox_ = nullptr;
-  QAction* saveObjAct_ = nullptr;
   QDoubleSpinBox* voxelBox_ = nullptr;
   QElapsedTimer meshClock_;
   // 参数面板 / 标定 / 看门狗
@@ -1461,7 +1470,7 @@ class MainWindow : public QMainWindow {
   QAction* captureAct_ = nullptr;
   bool btnGuard_ = false;  // 程序性 setChecked/setText 时防 toggled 回环
   QAction* recAct_ = nullptr;
-  QAction* savePlyAct_ = nullptr;
+  QAction* saveAct_ = nullptr;
   QAction* actFreeze_ = nullptr;
   QTimer* timer_ = nullptr;
   QElapsedTimer clock_;
