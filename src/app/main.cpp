@@ -15,8 +15,10 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QScrollArea>
 #include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
@@ -1207,45 +1209,90 @@ class MainWindow : public QMainWindow {
   }
 
   void openCalibDialog() {
+    // 重构 2026-12-11：原 13 行长表单超屏截断 → 分组卡片 + 滚动 + 宽输入
     QDialog dlg(this);
     dlg.setWindowTitle("手动标定 (F-03)");
-    auto* form = new QFormLayout(&dlg);
-    auto spin = [&dlg](double v, double lo, double hi, double step) {
-      auto* s = new QDoubleSpinBox(&dlg);
+    dlg.resize(620, 540);
+    auto* outer = new QVBoxLayout(&dlg);
+
+    auto* hint = new QLabel(
+        "当前自动标定：FOV 近似（fx=fy≈570.3，cx/cy=图像中心）。\n"
+        "填入实测/自标定值并勾选启用后，将覆盖采集帧的内参与外参（对全部画面生效，录制文件仍保留原始自动值）。",
+        &dlg);
+    hint->setWordWrap(true);
+    hint->setStyleSheet("color:#8E8E93;");
+    outer->addWidget(hint);
+
+    auto spin = [](double v, double lo, double hi, double step, int dec, const QString& suf) {
+      auto* s = new QDoubleSpinBox;
       s->setRange(lo, hi);
-      s->setDecimals(4);
+      s->setDecimals(dec);
       s->setSingleStep(step);
       s->setValue(v);
+      s->setSuffix(suf);
+      s->setButtonSymbols(QAbstractSpinBox::NoButtons);  // 去小箭头，纯净数字框
+      s->setMinimumWidth(120);
+      s->setAlignment(Qt::AlignRight);
       return s;
     };
     QDoubleSpinBox* dk[4]; QDoubleSpinBox* ck[4]; QDoubleSpinBox* tt[3]; QDoubleSpinBox* eu[3];
     static const char* kNames[4] = {"fx", "fy", "cx", "cy"};
-    for (int i = 0; i < 4; ++i) {
-      dk[i] = spin(calibOn_ ? cDk_[i] : 570.0, 1, 5000, 1);
-      form->addRow(QString("深度 %1").arg(kNames[i]), dk[i]);
-    }
-    for (int i = 0; i < 4; ++i) {
-      ck[i] = spin(calibOn_ ? cCk_[i] : 570.0, 1, 5000, 1);
-      form->addRow(QString("彩色 %1").arg(kNames[i]), ck[i]);
-    }
     static const char* tNames[3] = {"tx", "ty", "tz"};
-    for (int i = 0; i < 3; ++i) {
-      tt[i] = spin(calibOn_ ? cT_[i] : 0.0, -5, 5, 0.001);
-      tt[i]->setSuffix(" m");
-      form->addRow(QString("平移 %1").arg(tNames[i]), tt[i]);
-    }
     static const char* eNames[3] = {"rx", "ry", "rz"};
-    for (int i = 0; i < 3; ++i) {
-      eu[i] = spin(calibOn_ ? cEuler_[i] : 0.0, -180, 180, 0.1);
-      eu[i]->setSuffix(" °");
-      form->addRow(QString("旋转 %1").arg(eNames[i]), eu[i]);
+    for (int i = 0; i < 4; ++i) {
+      dk[i] = spin(calibOn_ ? cDk_[i] : 570.3, 1, 9999, 1, 1, " px");
+      ck[i] = spin(calibOn_ ? cCk_[i] : 570.3, 1, 9999, 1, 1, " px");
     }
+    for (int i = 0; i < 3; ++i) {
+      tt[i] = spin(calibOn_ ? cT_[i] : 0.0, -5, 5, 0.001, 3, " m");
+      eu[i] = spin(calibOn_ ? cEuler_[i] : 0.0, -180, 180, 0.5, 2, " °");
+    }
+    auto* page = new QWidget(&dlg);
+    auto* col = new QVBoxLayout(page);
+    col->setSpacing(10);
+    auto addGroup = [&](const QString& title, const char** names, QDoubleSpinBox** sps,
+                        int n, int cols) {
+      auto* box = new QGroupBox(title, page);
+      auto* g = new QGridLayout(box);
+      g->setHorizontalSpacing(14);
+      for (int i = 0; i < n; ++i) {
+        const int r = i / cols, c = i % cols;
+        g->addWidget(new QLabel(names[i], box), r, c * 2);
+        g->addWidget(sps[i], r, c * 2 + 1);
+      }
+      col->addWidget(box);
+    };
+    addGroup("深度内参", kNames, dk, 4, 2);
+    addGroup("彩色内参", kNames, ck, 4, 2);
+    addGroup("平移 t（depth→color）", tNames, tt, 3, 3);
+    addGroup("旋转（欧拉 ZYX）", eNames, eu, 3, 3);
+    col->addStretch();
+    auto* scroll = new QScrollArea(&dlg);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidget(page);
+    outer->addWidget(scroll, 1);
+
+    auto* foot = new QHBoxLayout();
     auto* enable = new QCheckBox("启用手动标定（覆盖自动）", &dlg);
     enable->setChecked(calibOn_);
-    form->addRow(enable);
+    auto* resetBtn = new QPushButton("填充当前自动值", &dlg);
+    connect(resetBtn, &QPushButton::clicked, &dlg, [&] {
+      dk[0]->setValue(570.3); dk[1]->setValue(570.3);
+      dk[2]->setValue(320.0); dk[3]->setValue(240.0);
+      for (int i = 0; i < 4; ++i) ck[i]->setValue(dk[i]->value());
+      for (int i = 0; i < 3; ++i) { tt[i]->setValue(0); eu[i]->setValue(0); }
+    });
     auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    btns->button(QDialogButtonBox::Ok)->setText("保存");
+    btns->button(QDialogButtonBox::Cancel)->setText("取消");
     QObject::connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     QObject::connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    foot->addWidget(enable);
+    foot->addStretch();
+    foot->addWidget(resetBtn);
+    foot->addWidget(btns);
+    outer->addLayout(foot);
     if (dlg.exec() != QDialog::Accepted) return;
     calibOn_ = enable->isChecked();
     if (calibOn_) {
